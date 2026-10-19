@@ -16,9 +16,8 @@ import (
 const apiBaseURL = "https://frontendapi.twitcasting.tv"
 
 type subscriptionPayload struct {
-	SessionID string `json:"cs_session_id"`
-	DeviceID  string `json:"device_id"`
-	User      string `json:"user"`
+	DeviceID string `json:"device_id"`
+	User     string `json:"user"`
 }
 
 // Client manages the current account's TwitCasting subscriptions.
@@ -26,7 +25,6 @@ type Client struct {
 	httpClient *client.Client
 	headers    http.Header
 	deviceID   string
-	sessionID  string
 }
 
 // NewClient creates a subscription client from the TC_COOKIE environment variable.
@@ -39,22 +37,22 @@ func NewClient() Client {
 	cookie := os.Getenv("TC_COOKIE")
 	defaultHeaders.Set("Cookie", cookie)
 	deviceID := client.CookieValue(cookie, "web_devid")
-	sessionID := client.CookieValue(cookie, "cs_session_id")
 	log.Debug("TwitCasting cookie configuration", "set", cookie != "")
 	return Client{
 		httpClient: client.NewClient(),
 		headers:    defaultHeaders,
 		deviceID:   deviceID,
-		sessionID:  sessionID,
 	}
 }
 
 func (tc Client) Subscribe(ctx context.Context, userID string) error {
+	if err := tc.validate(userID); err != nil {
+		return err
+	}
 	endpoint := apiBaseURL + "/push/subscribe"
 	payload := subscriptionPayload{
-		SessionID: tc.sessionID,
-		DeviceID:  tc.deviceID,
-		User:      userID,
+		DeviceID: tc.deviceID,
+		User:     userID,
 	}
 
 	jsonBytes, err := json.Marshal(payload)
@@ -87,11 +85,13 @@ func (tc Client) Subscribe(ctx context.Context, userID string) error {
 }
 
 func (tc Client) Unsubscribe(ctx context.Context, userID string) error {
+	if err := tc.validate(userID); err != nil {
+		return err
+	}
 	endpoint := apiBaseURL + "/push/subscribe"
 	payload := subscriptionPayload{
-		SessionID: tc.sessionID,
-		DeviceID:  tc.deviceID,
-		User:      userID,
+		DeviceID: tc.deviceID,
+		User:     userID,
 	}
 
 	jsonBytes, err := json.Marshal(payload)
@@ -120,6 +120,16 @@ func (tc Client) Unsubscribe(ctx context.Context, userID string) error {
 	}
 
 	log.Info("subscription removed", "user_id", userID)
+	return nil
+}
+
+func (tc Client) validate(userID string) error {
+	if strings.TrimSpace(userID) == "" {
+		return fmt.Errorf("channel user ID or screen name is required")
+	}
+	if tc.deviceID == "" {
+		return fmt.Errorf("TC_COOKIE must contain web_devid")
+	}
 	return nil
 }
 
