@@ -17,10 +17,7 @@
 - 將解密內容輸出到標準輸出，或選擇轉送至 `WEBHOOK_URL`。
 - 使用 Firebase Installations 與 FCM 註冊推播 token，並可回報給 TwitCasting。
 - 使用 `--list-subs` 列出目前帳號的訂閱頻道。
-
-### 訂閱管理尚未完成
-
-訂閱和取消訂閱的端點已確認可用，但尚未整合成命令列流程。`--list-subs` 目前只用來列出訂閱；目前不能透過命令列新增或移除訂閱。
+- 使用 `--subscribe` 新增頻道訂閱，或以 `--unsubscribe` 移除訂閱。
 
 ## 需求
 
@@ -68,6 +65,16 @@ go run .
 ```sh
 go run . --list-subs
 ```
+
+可一次加入或移除多個 TwitCasting 頻道，參數可重複指定或用逗號分隔（需設定 `TC_COOKIE`）：
+
+```sh
+go run . --subscribe alice --subscribe bob
+go run . --subscribe alice,bob
+go run . --unsubscribe alice,bob
+```
+
+一次只能執行一種訂閱管理命令（列出、加入或移除）；批次操作會逐一處理所有頻道，若有失敗會在完成其他項目後回報錯誤。帳號 `TC_COOKIE` 必須包含有效的 `web_devid` 與 `cs_session_id`。
 
 顯示除錯日誌：
 

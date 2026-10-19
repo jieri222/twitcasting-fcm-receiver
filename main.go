@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 	"twitcasting-fcm-receiver/internal/fcm"
@@ -17,6 +19,8 @@ import (
 func main() {
 	verbose := pflag.BoolP("verbose", "v", false, "Verbose output")
 	listSubscriptions := pflag.BoolP("list-subs", "l", false, "List subscriptions")
+	subscribeUsers := pflag.StringSlice("subscribe", nil, "Subscribe to channel(s); repeat the flag or separate names with commas")
+	unsubscribeUsers := pflag.StringSlice("unsubscribe", nil, "Remove channel subscription(s); repeat the flag or separate names with commas")
 	pflag.Parse()
 
 	log.InitLogger(*verbose)
@@ -24,10 +28,33 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	managementCommands := 0
 	if *listSubscriptions {
+		managementCommands++
+	}
+	if len(*subscribeUsers) > 0 {
+		managementCommands++
+	}
+	if len(*unsubscribeUsers) > 0 {
+		managementCommands++
+	}
+	if managementCommands > 1 {
+		log.Error("choose only one subscription command: --list-subs, --subscribe, or --unsubscribe")
+		os.Exit(2)
+	}
+	if managementCommands > 0 {
 		tc := subscriptions.NewClient()
-		if err := tc.ListSubscriptions(ctx); err != nil {
-			log.Error("failed to list subscriptions", "error", err)
+		var err error
+		switch {
+		case *listSubscriptions:
+			err = tc.ListSubscriptions(ctx)
+		case len(*subscribeUsers) > 0:
+			err = applySubscriptions(ctx, *subscribeUsers, tc.Subscribe)
+		case len(*unsubscribeUsers) > 0:
+			err = applySubscriptions(ctx, *unsubscribeUsers, tc.Unsubscribe)
+		}
+		if err != nil {
+			log.Error("subscription command failed", "error", err)
 			os.Exit(1)
 		}
 		return
@@ -65,4 +92,15 @@ func main() {
 	}()
 
 	<-ctx.Done()
+}
+
+func applySubscriptions(ctx context.Context, users []string, action func(context.Context, string) error) error {
+	var failures []error
+	for _, user := range users {
+		user = strings.TrimPrefix(user, "@")
+		if err := action(ctx, user); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
 }
