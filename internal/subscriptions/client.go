@@ -127,6 +127,9 @@ func (tc Client) validate(userID string) error {
 	if strings.TrimSpace(userID) == "" {
 		return fmt.Errorf("channel user ID or screen name is required")
 	}
+	if err := client.ValidateLoginCookie(tc.headers.Get("Cookie")); err != nil {
+		return err
+	}
 
 	if tc.deviceID == "" {
 		return fmt.Errorf("TC_COOKIE must contain web_devid")
@@ -136,6 +139,9 @@ func (tc Client) validate(userID string) error {
 
 // ListSubscriptions lists the channels in the current TwitCasting session.
 func (tc Client) ListSubscriptions(ctx context.Context) error {
+	if err := client.ValidateLoginCookie(tc.headers.Get("Cookie")); err != nil {
+		return err
+	}
 	log.Debug("loading notifyindex.php")
 	pageData, err := tc.loadPage(ctx)
 	if err != nil {

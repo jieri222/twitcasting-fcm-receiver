@@ -34,7 +34,7 @@
 | `FCM_API_KEY` | FCM 註冊必要 | Firebase 專案 API key。 |
 | `FCM_PROJECT_ID` | FCM 註冊必要 | Firebase 專案 ID。範本預設為 `twitcasting-web-push`。 |
 | `FCM_APP_ID` | FCM 註冊必要 | Firebase Web App ID。 |
-| `TC_COOKIE` | 選用 | TwitCasting 登入 Cookie；需要回報 FCM token 或列出訂閱時使用。請勿分享或提交。 |
+| `TC_COOKIE` | 選用 | TwitCasting 登入 Cookie；至少需包含 `tc_id` 與 `tc_ss`。需要回報 FCM token 或管理訂閱時使用。請勿分享或提交。 |
 | `TC_DEVICE_ID` | 選用 | 覆寫回報 FCM token 時使用的 device ID；未設定時從 `TC_COOKIE` 的 `web_devid` 讀取。訂閱管理會直接使用 Cookie 中的 `web_devid`。 |
 | `PUSH_URL` | 選用 | Autopush WebSocket URL；預設為 `wss://push.services.mozilla.com/`。 |
 | `STATE_FILE` | 選用 | 狀態檔路徑；預設為目前目錄的 `state.json`。 |
@@ -74,7 +74,7 @@ go run . --subscribe alice,bob
 go run . --unsubscribe alice,bob
 ```
 
-一次只能執行一種訂閱管理命令（列出、加入或移除）；批次操作會逐一處理所有頻道，若有失敗會在完成其他項目後回報錯誤。帳號 `TC_COOKIE` 必須包含有效的 `web_devid` 與 `cs_session_id`。
+一次只能執行一種訂閱管理命令（列出、加入或移除）；批次操作會逐一處理所有頻道，若有失敗會在完成其他項目後回報錯誤。`TC_COOKIE` 至少要包含登入 Cookie `tc_id` 與 `tc_ss`；新增或移除訂閱也必須包含 `web_devid`。
 
 顯示除錯日誌：
 

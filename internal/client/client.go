@@ -103,3 +103,18 @@ func CookieValue(cookie, name string) string {
 	}
 	return ""
 }
+
+// ValidateLoginCookie checks for the minimum cookies required for an
+// authenticated TwitCasting request.
+func ValidateLoginCookie(cookie string) error {
+	missing := make([]string, 0, 2)
+	for _, name := range []string{"tc_id", "tc_ss"} {
+		if CookieValue(cookie, name) == "" {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("TC_COOKIE must contain login cookies: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}

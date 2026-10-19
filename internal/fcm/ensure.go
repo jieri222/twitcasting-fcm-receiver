@@ -48,6 +48,9 @@ func (fc FCMClient) ensureSite(ctx context.Context, s *State) error {
 	if cookie == "" || s.FCMToken == "" || s.SiteToken == s.FCMToken {
 		return nil
 	}
+	if err := client.ValidateLoginCookie(cookie); err != nil {
+		return fmt.Errorf("site registration: %w", err)
+	}
 	dev := os.Getenv("TC_DEVICE_ID")
 	if dev == "" {
 		dev = client.CookieValue(cookie, "web_devid")
