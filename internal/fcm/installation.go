@@ -17,7 +17,11 @@ func newFID() string {
 
 // 取得 Installations auth token：第一次建立 installation，之後用 refresh token 換新的。
 func (fc FCMClient) installAuthToken(ctx context.Context, c *fcmConfig, s *State) (string, error) {
-	base := fmt.Sprintf("https://firebaseinstallations.googleapis.com/v1/projects/%s/installations", c.ProjectID)
+	baseURL := fc.installationsBaseURL
+	if baseURL == "" {
+		baseURL = defaultInstallationsBaseURL
+	}
+	base := fmt.Sprintf("%s/projects/%s/installations", baseURL, c.ProjectID)
 	key := http.Header{"x-goog-api-key": {c.APIKey}}
 
 	if s.FID == "" {

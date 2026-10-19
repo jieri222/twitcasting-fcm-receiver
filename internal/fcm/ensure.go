@@ -67,7 +67,11 @@ func (fc FCMClient) ensureSite(ctx context.Context, s *State) error {
 		"Referer": {"https://twitcasting.tv/"},
 	}
 	in := map[string]string{"device_id": dev, "token": s.FCMToken}
-	if err := fc.doJSON(rctx, "https://frontendapi.twitcasting.tv/push/register/fcm", hdr, in, nil); err != nil {
+	baseURL := fc.siteBaseURL
+	if baseURL == "" {
+		baseURL = defaultSiteBaseURL
+	}
+	if err := fc.doJSON(rctx, baseURL+"/push/register/fcm", hdr, in, nil); err != nil {
 		return fmt.Errorf("site registration: %w", err) // 401/403 多半是登入 Cookie 過期
 	}
 	s.SiteToken = s.FCMToken

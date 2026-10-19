@@ -11,12 +11,24 @@ import (
 )
 
 type FCMClient struct {
-	Client *client.Client
+	Client               *client.Client
+	installationsBaseURL string
+	registrationsBaseURL string
+	siteBaseURL          string
 }
+
+const (
+	defaultInstallationsBaseURL = "https://firebaseinstallations.googleapis.com/v1"
+	defaultRegistrationsBaseURL = "https://fcmregistrations.googleapis.com/v1"
+	defaultSiteBaseURL          = "https://frontendapi.twitcasting.tv"
+)
 
 func NewFCMClient() FCMClient {
 	return FCMClient{
-		Client: client.NewClient(),
+		Client:               client.NewClient(),
+		installationsBaseURL: defaultInstallationsBaseURL,
+		registrationsBaseURL: defaultRegistrationsBaseURL,
+		siteBaseURL:          defaultSiteBaseURL,
 	}
 }
 

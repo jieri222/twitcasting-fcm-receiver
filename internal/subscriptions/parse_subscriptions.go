@@ -8,7 +8,7 @@ import (
 )
 
 func (tc Client) loadPage(ctx context.Context) ([]byte, error) {
-	url := "https://twitcasting.tv/notifyindex.php"
+	url := tc.webBaseURL + "/notifyindex.php"
 	// notifyindex.php is account-specific. Send the same session cookie used by
 	// the subscribe API, otherwise TwitCasting serves the empty/no-user page.
 	resp, err := tc.httpClient.Get(ctx, url, tc.headers)

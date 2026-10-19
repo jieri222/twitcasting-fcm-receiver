@@ -13,7 +13,10 @@ import (
 	"twitcasting-fcm-receiver/internal/log"
 )
 
-const apiBaseURL = "https://frontendapi.twitcasting.tv"
+const (
+	defaultAPIBaseURL = "https://frontendapi.twitcasting.tv"
+	defaultWebBaseURL = "https://twitcasting.tv"
+)
 
 type subscriptionPayload struct {
 	DeviceID string `json:"device_id"`
@@ -25,6 +28,8 @@ type Client struct {
 	httpClient *client.Client
 	headers    http.Header
 	deviceID   string
+	apiBaseURL string
+	webBaseURL string
 }
 
 // NewClient creates a subscription client from the TC_COOKIE environment variable.
@@ -42,6 +47,8 @@ func NewClient() Client {
 		httpClient: client.NewClient(),
 		headers:    defaultHeaders,
 		deviceID:   deviceID,
+		apiBaseURL: defaultAPIBaseURL,
+		webBaseURL: defaultWebBaseURL,
 	}
 }
 
@@ -49,7 +56,7 @@ func (tc Client) Subscribe(ctx context.Context, userID string) error {
 	if err := tc.validate(userID); err != nil {
 		return err
 	}
-	endpoint := apiBaseURL + "/push/subscribe"
+	endpoint := tc.apiBaseURL + "/push/subscribe"
 	payload := subscriptionPayload{
 		DeviceID: tc.deviceID,
 		User:     userID,
@@ -88,7 +95,7 @@ func (tc Client) Unsubscribe(ctx context.Context, userID string) error {
 	if err := tc.validate(userID); err != nil {
 		return err
 	}
-	endpoint := apiBaseURL + "/push/subscribe"
+	endpoint := tc.apiBaseURL + "/push/subscribe"
 	payload := subscriptionPayload{
 		DeviceID: tc.deviceID,
 		User:     userID,

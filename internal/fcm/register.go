@@ -26,7 +26,11 @@ func (fc FCMClient) registerFCM(ctx context.Context, c *fcmConfig, s *State, p25
 		"x-goog-api-key":                     {c.APIKey},
 		"x-goog-firebase-installations-auth": {"FIS " + tok},
 	}
-	url := fmt.Sprintf("https://fcmregistrations.googleapis.com/v1/projects/%s/registrations", c.ProjectID)
+	baseURL := fc.registrationsBaseURL
+	if baseURL == "" {
+		baseURL = defaultRegistrationsBaseURL
+	}
+	url := fmt.Sprintf("%s/projects/%s/registrations", baseURL, c.ProjectID)
 	if err := fc.doJSON(ctx, url, hdr, map[string]any{"web": web}, &r); err != nil {
 		return fmt.Errorf("registrations: %w", err)
 	}
