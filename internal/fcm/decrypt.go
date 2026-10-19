@@ -49,13 +49,14 @@ func decryptAESGCM(data []byte, headers map[string]string, uaPriv *ecdh.PrivateK
 		return nil, err
 	}
 	uaPub := uaPriv.PublicKey().Bytes()
-	keyInfo := append([]byte("WebPush: info\x00"), uaPub...)
-	keyInfo = append(keyInfo, dh...)
+	// Legacy aesgcm uses the earlier Web Push key schedule: first mix in
+	// the authentication secret with the "auth" label, then bind both public
+	// keys into the P-256 context for CEK and nonce derivation.
 	prkKey, err := hkdf.Extract(sha256.New, secret, authSecret)
 	if err != nil {
 		return nil, err
 	}
-	ikm, err := hkdf.Expand(sha256.New, prkKey, string(keyInfo), 32)
+	ikm, err := hkdf.Expand(sha256.New, prkKey, "Content-Encoding: auth\x00", 32)
 	if err != nil {
 		return nil, err
 	}
@@ -63,11 +64,22 @@ func decryptAESGCM(data []byte, headers map[string]string, uaPriv *ecdh.PrivateK
 	if err != nil {
 		return nil, err
 	}
-	cek, err := hkdf.Expand(sha256.New, prk, "Content-Encoding: aesgcm\x00", 16)
+	context := make([]byte, 0, 5+1+2+len(uaPub)+2+len(dh))
+	context = append(context, "P-256\x00"...)
+	var keyLen [2]byte
+	binary.BigEndian.PutUint16(keyLen[:], uint16(len(uaPub)))
+	context = append(context, keyLen[:]...)
+	context = append(context, uaPub...)
+	binary.BigEndian.PutUint16(keyLen[:], uint16(len(dh)))
+	context = append(context, keyLen[:]...)
+	context = append(context, dh...)
+	cekInfo := append([]byte("Content-Encoding: aesgcm\x00"), context...)
+	nonceInfo := append([]byte("Content-Encoding: nonce\x00"), context...)
+	cek, err := hkdf.Expand(sha256.New, prk, string(cekInfo), 16)
 	if err != nil {
 		return nil, err
 	}
-	nonce, err := hkdf.Expand(sha256.New, prk, "Content-Encoding: nonce\x00", 12)
+	nonce, err := hkdf.Expand(sha256.New, prk, string(nonceInfo), 12)
 	if err != nil {
 		return nil, err
 	}
