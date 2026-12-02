@@ -7,4 +7,5 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/joho/godotenv v1.5.1
 	github.com/spf13/pflag v1.0.10
+	google.golang.org/protobuf v1.36.11
 )

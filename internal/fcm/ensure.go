@@ -27,7 +27,10 @@ func registrationHash(c *fcmConfig, s *State, public []byte) string {
 	return fingerprint(c.APIKey, c.ProjectID, c.AppID, c.VAPIDKey, s.Endpoint, s.Auth, b64.EncodeToString(public))
 }
 func (fc FCMClient) ensureFCM(ctx context.Context, s *State, priv *ecdh.PrivateKey) error {
-	c := fcmConfigFromEnv()
+	return fc.ensureFCMConfig(ctx, s, priv, fcmConfigFromEnv())
+}
+
+func (fc FCMClient) ensureFCMConfig(ctx context.Context, s *State, priv *ecdh.PrivateKey, c *fcmConfig) error {
 	if c == nil {
 		log.Warn("FCM registration skipped: configuration is incomplete", "endpoint_exists", s.Endpoint != "")
 		return fc.ensureSite(ctx, s)

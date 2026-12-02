@@ -21,6 +21,7 @@ var b64 = base64.RawURLEncoding
 
 type State struct {
 	mu                     sync.Mutex
+	persist                func(*State) error
 	FCMUpdatedAt           time.Time `json:"fcm_updated_at,omitempty"`
 	FCMConfigHash          string    `json:"fcm_config_hash,omitempty"`
 	InstallationConfigHash string    `json:"installation_config_hash,omitempty"`
@@ -75,6 +76,9 @@ func LoadState() (*State, error) {
 }
 
 func (s *State) save() error {
+	if s.persist != nil {
+		return s.persist(s)
+	}
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err

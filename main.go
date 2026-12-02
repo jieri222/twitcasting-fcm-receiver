@@ -64,9 +64,26 @@ func main() {
 	if url == "" {
 		url = "wss://push.services.mozilla.com/"
 	}
-	s, err := fcm.LoadState()
+	backend := os.Getenv("PUSH_BACKEND")
+	if backend == "" {
+		backend = "mozilla"
+	}
+	var s *fcm.State
+	var google *fcm.GoogleReceiver
+	var err error
+	switch backend {
+	case "mozilla":
+		s, err = fcm.LoadState()
+		if err == nil {
+			s.SiteToken = ""
+		}
+	case "google":
+		google, err = fcm.NewGoogleReceiver()
+	default:
+		err = errors.New("PUSH_BACKEND must be mozilla or google")
+	}
 	if err != nil {
-		log.Error("failed to load state", "error", err)
+		log.Error("receiver configuration failed", "error", err)
 		os.Exit(1)
 	}
 
@@ -74,8 +91,12 @@ func main() {
 	delay := time.Second
 	for ctx.Err() == nil {
 		start := time.Now()
-		log.Info("connecting to push service")
-		err := fcm.RunSession(ctx, s, url, ready)
+		log.Info("connecting to push service", "backend", backend)
+		if backend == "google" {
+			err = google.RunSession(ctx)
+		} else {
+			err = fcm.RunSession(ctx, s, url, ready)
+		}
 		log.Info("session ended", "reason", err)
 		if time.Since(start) > time.Minute {
 			delay = time.Second // 連線穩定過就重置退避

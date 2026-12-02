@@ -7,6 +7,7 @@ import (
 	"crypto/ecdh"
 	"crypto/hkdf"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -16,24 +17,13 @@ import (
 // decryptAESGCM handles the legacy Web Push aesgcm content encoding, where
 // encryption metadata is carried in the websocket headers rather than body.
 func decryptAESGCM(data []byte, headers map[string]string, uaPriv *ecdh.PrivateKey, authSecret []byte) ([]byte, error) {
-	var dhEncoded, saltEncoded string
-	for _, item := range strings.Split(headers["crypto_key"], ";") {
-		key, value, ok := strings.Cut(strings.TrimSpace(item), "=")
-		if ok && key == "dh" {
-			dhEncoded = value
-		}
-	}
-	for _, item := range strings.Split(headers["encryption"], ";") {
-		key, value, ok := strings.Cut(strings.TrimSpace(item), "=")
-		if ok && key == "salt" {
-			saltEncoded = value
-		}
-	}
-	dh, err := b64.DecodeString(dhEncoded)
+	dhEncoded := pushHeaderParameter(headers["crypto_key"], "dh")
+	saltEncoded := pushHeaderParameter(headers["encryption"], "salt")
+	dh, err := decodePushHeaderBase64(dhEncoded)
 	if err != nil {
 		return nil, fmt.Errorf("sender key encoding: %w", err)
 	}
-	salt, err := b64.DecodeString(saltEncoded)
+	salt, err := decodePushHeaderBase64(saltEncoded)
 	if err != nil {
 		return nil, fmt.Errorf("salt encoding: %w", err)
 	}
@@ -198,4 +188,37 @@ func decrypt(body []byte, uaPriv *ecdh.PrivateKey, authSecret []byte) ([]byte, e
 		data = data[n:]
 	}
 	return out, nil
+}
+
+// Legacy encryption metadata can include quoted parameters and padded Base64.
+// Keep this tolerance local to wire headers: persisted credentials retain their
+// canonical, unpadded base64url encoding and validation.
+func pushHeaderParameter(header, name string) string {
+	for _, item := range strings.Split(header, ";") {
+		key, value, ok := strings.Cut(item, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(key), name) {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+			value = value[1 : len(value)-1]
+		}
+		return value
+	}
+	return ""
+}
+
+func decodePushHeaderBase64(value string) ([]byte, error) {
+	var lastErr error
+	for _, encoding := range [...]*base64.Encoding{
+		base64.RawURLEncoding, base64.URLEncoding,
+		base64.RawStdEncoding, base64.StdEncoding,
+	} {
+		decoded, err := encoding.Strict().DecodeString(value)
+		if err == nil {
+			return decoded, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
 }

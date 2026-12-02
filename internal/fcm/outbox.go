@@ -35,14 +35,16 @@ type outbox struct {
 	client      *http.Client
 }
 
-func newOutbox(target string) (*outbox, error) {
+func newOutbox(target string) (*outbox, error) { return newOutboxAt(target, statePath()+".outbox") }
+
+func newOutboxAt(target, defaultDirectory string) (*outbox, error) {
 	u, err := url.Parse(target)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("WEBHOOK_URL must be an HTTP(S) URL")
 	}
 	dir := os.Getenv("WEBHOOK_QUEUE_DIR")
 	if dir == "" {
-		dir = statePath() + ".outbox"
+		dir = defaultDirectory
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err

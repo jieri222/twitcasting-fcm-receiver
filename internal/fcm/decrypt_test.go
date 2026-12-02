@@ -7,7 +7,9 @@ import (
 	"crypto/ecdh"
 	"crypto/hkdf"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
+	"strings"
 	"testing"
 )
 
@@ -259,5 +261,70 @@ func TestDecryptRFC8291Vector(t *testing.T) {
 	}
 	if string(plain) != "When I grow up, I want to be a watermelon" {
 		t.Fatalf("unexpected RFC plaintext %q", plain)
+	}
+}
+
+func TestDecryptLegacyAESGCMHeaderEncodingVariants(t *testing.T) {
+	private, sender, auth := testPushKeys(t)
+	want := []byte("queued notification after restart")
+	encrypted, original := encryptLegacyAESGCMForTest(t, want, private, sender, auth)
+	for _, test := range []struct {
+		name        string
+		encoding    *base64.Encoding
+		padSaltOnly bool
+		quoted      bool
+	}{
+		{name: "raw URL", encoding: base64.RawURLEncoding},
+		{name: "padded salt only", encoding: base64.URLEncoding, padSaltOnly: true},
+		{name: "padded URL", encoding: base64.URLEncoding},
+		{name: "raw standard", encoding: base64.RawStdEncoding},
+		{name: "padded standard", encoding: base64.StdEncoding},
+		{name: "quoted padded URL", encoding: base64.URLEncoding, quoted: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			headers := make(map[string]string)
+			for header, value := range original {
+				name, raw, _ := strings.Cut(value, "=")
+				decoded, err := b64.DecodeString(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				encoding := test.encoding
+				if test.padSaltOnly && name == "dh" {
+					encoding = base64.RawURLEncoding
+				}
+				encoded := encoding.EncodeToString(decoded)
+				if test.quoted {
+					headers[header] = name + ` = "` + encoded + `" ; keyid=test`
+				} else {
+					headers[header] = name + "=" + encoded
+				}
+			}
+			got, err := decryptAESGCM(encrypted, headers, private, auth)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("plaintext = %q", got)
+			}
+		})
+	}
+}
+
+func TestDecodePushHeaderBase64RejectsMalformedInput(t *testing.T) {
+	for _, value := range []string{"!not-base64", "AA=", "AA===", "AA==extra", "A", "AB==", `"AA==`} {
+		t.Run(value, func(t *testing.T) {
+			if _, err := decodePushHeaderBase64(value); err == nil {
+				t.Fatal("malformed Base64 accepted")
+			}
+		})
+	}
+	// Exercise both URL-safe and standard alphabets, including their padding.
+	want := []byte{0xfb, 0xff, 0xef, 0xfa}
+	for _, encoding := range []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.StdEncoding} {
+		got, err := decodePushHeaderBase64(encoding.EncodeToString(want))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("valid Base64 rejected: %v", err)
+		}
 	}
 }
