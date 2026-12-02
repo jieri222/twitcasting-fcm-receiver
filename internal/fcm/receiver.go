@@ -1,12 +1,12 @@
 package fcm
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 	"twitcasting-fcm-receiver/internal/log"
 
@@ -34,50 +34,51 @@ type update struct {
 	Code      int    `json:"code"`
 }
 
-var webhookHTTPClient = &http.Client{Timeout: 15 * time.Second}
-
 func sendWebSocketMessage(ctx context.Context, c *websocket.Conn, m msg) error {
-	b, _ := json.Marshal(m)
-	log.Debug("push websocket send", "message_type", m.MessageType)
-	return c.Write(ctx, websocket.MessageText, b)
-}
-
-func handleNotification(plain []byte) {
-	fmt.Printf("%s\n", plain) // 一行一則，方便 podman logs / 管線處理
-	if u := os.Getenv("WEBHOOK_URL"); u != "" {
-		go func() {
-			req, err := http.NewRequest(http.MethodPost, u, bytes.NewReader(plain))
-			if err != nil {
-				log.Warn("could not create webhook request", "error", err)
-				return
-			}
-			req.Header.Set("Content-Type", "application/octet-stream")
-			resp, err := webhookHTTPClient.Do(req)
-			if err != nil {
-				log.Warn("webhook delivery failed", "error", err)
-				return
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-				log.Warn("webhook returned unsuccessful status", "status", resp.StatusCode)
-				return
-			}
-			log.Debug("webhook delivered", "payload_bytes", len(plain))
-		}()
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
 	}
+	log.Debug("push websocket send", "message_type", m.MessageType)
+	writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return c.Write(writeCtx, websocket.MessageText, b)
 }
 
 func RunSession(ctx context.Context, s *State, url string, ready chan<- struct{}) error {
+	return runSession(ctx, s, url, ready, NewFCMClient(), time.Minute)
+}
+
+func runSession(ctx context.Context, s *State, url string, ready chan<- struct{}, fc FCMClient, registrationInterval time.Duration) error {
+	ctx, cancel := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	defer func() { cancel(); workers.Wait() }()
 	started := time.Now()
 	phase := "loading push state"
 	lastMessageType := ""
 	log.Debug("push websocket session starting")
 
+	if err := s.validate(); err != nil {
+		return err
+	}
 	priv, err := s.key()
 	if err != nil {
 		return err
 	}
-	auth, _ := b64.DecodeString(s.Auth)
+	auth, err := b64.DecodeString(s.Auth)
+	if err != nil {
+		return err
+	}
+	var queue *outbox
+	if target := os.Getenv("WEBHOOK_URL"); target != "" {
+		queue, err = newOutbox(target)
+		if err != nil {
+			return err
+		}
+		workers.Add(1)
+		go func() { defer workers.Done(); queue.run(ctx) }()
+	}
+	uaid := s.UAID
 
 	phase = "connecting"
 	c, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{
@@ -113,6 +114,9 @@ func RunSession(ctx context.Context, s *State, url string, ready chan<- struct{}
 		return err
 	}
 	phase = "waiting for server message"
+	handshakeCtx, finishHandshake := context.WithTimeout(ctx, 30*time.Second)
+	defer finishHandshake()
+	transportReady := false
 
 	// Application-level keepalive used by the legacy Mozilla Push protocol.
 	pongCh := make(chan struct{}, 1)
@@ -122,7 +126,9 @@ func RunSession(ctx context.Context, s *State, url string, ready chan<- struct{}
 		default:
 		}
 	}
+	workers.Add(1)
 	go func() {
+		defer workers.Done()
 		t := time.NewTicker(4 * time.Minute)
 		defer t.Stop()
 		for {
@@ -131,7 +137,10 @@ func RunSession(ctx context.Context, s *State, url string, ready chan<- struct{}
 				return
 			case <-t.C:
 				log.Debug("push websocket send keepalive", "payload", "{}")
-				if err := c.Write(ctx, websocket.MessageText, []byte("{}")); err != nil {
+				writeCtx, done := context.WithTimeout(ctx, 10*time.Second)
+				err := c.Write(writeCtx, websocket.MessageText, []byte("{}"))
+				done()
+				if err != nil {
 					log.Warn("push websocket keepalive failed", "error", err)
 					_ = c.CloseNow()
 					return
@@ -154,14 +163,48 @@ func RunSession(ctx context.Context, s *State, url string, ready chan<- struct{}
 		}
 	}()
 
-	fc := NewFCMClient()
+	registrationNeeded := make(chan struct{}, 1)
+	requestRegistration := func() {
+		select {
+		case registrationNeeded <- struct{}{}:
+		default:
+		}
+	}
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		defer fc.Client.HTTPClient.CloseIdleConnections()
+		ticker := time.NewTicker(registrationInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-registrationNeeded:
+			case <-ticker.C:
+			}
+			s.mu.Lock()
+			err := fc.ensureFCM(ctx, s, priv)
+			s.mu.Unlock()
+			if err != nil && ctx.Err() == nil {
+				log.Warn("registration pending; will retry without disconnecting push", "error", err)
+			}
+		}
+	}()
 	for {
 		// An idle push session can go longer than 15 minutes without an
-		// application message. The periodic WebSocket Ping checks liveness;
+		// application message. The periodic application ping checks liveness;
 		// use the session context here so an idle connection is not mistaken
 		// for a failed one.
-		_, raw, err := c.Read(ctx)
+		readCtx := ctx
+		if !transportReady {
+			readCtx = handshakeCtx
+		}
+		_, raw, err := c.Read(readCtx)
 		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			status := websocket.CloseStatus(err)
 			log.Error("push websocket read failed",
 				"error", err,
@@ -187,6 +230,10 @@ func RunSession(ctx context.Context, s *State, url string, ready chan<- struct{}
 
 		switch m.MessageType {
 		case "hello":
+			if m.Status != 200 || m.UAID == "" {
+				return fmt.Errorf("invalid push hello: status %d", m.Status)
+			}
+			s.mu.Lock()
 			log.Debug("push session hello received")
 			log.Debug("push hello state",
 				"uaid_changed", m.UAID != s.UAID,
@@ -197,51 +244,49 @@ func RunSession(ctx context.Context, s *State, url string, ready chan<- struct{}
 				// 新帳號或伺服器端已重置：舊 endpoint 失效
 				s.UAID, s.Endpoint, s.FCMToken = m.UAID, "", ""
 				if err := s.save(); err != nil {
+					s.mu.Unlock()
 					return fmt.Errorf("save state after push hello: %w", err)
 				}
 			}
-			if s.Endpoint == "" {
+			uaid = s.UAID
+			needsEndpoint := s.Endpoint == ""
+			s.mu.Unlock()
+			if needsEndpoint {
 				if err := sendWebSocketMessage(ctx, c, msg{MessageType: "register", ChannelID: s.ChannelID, Key: os.Getenv("VAPID_KEY")}); err != nil {
 					return err
 				}
 			}
-			log.Debug("ensuring FCM registration", "endpoint_exists", s.Endpoint != "", "fcm_token_exists", s.FCMToken != "")
-			if err := fc.ensureFCM(ctx, s, priv); err != nil {
-				return fmt.Errorf("ensure FCM after hello: %w", err)
-			}
-			log.Debug("FCM registration check completed")
-
-			if ready != nil {
-				select {
-				case ready <- struct{}{}:
-				default:
-				}
+			if !needsEndpoint {
+				requestRegistration()
+				transportReady = true
+				finishHandshake()
+				signalReady(ready)
 			}
 			phase = "session ready"
 		case "register":
 			if m.Status != 200 {
 				return fmt.Errorf("register failed: status %d", m.Status)
 			}
+			if m.ChannelID != s.ChannelID || m.PushEndpoint == "" {
+				return fmt.Errorf("invalid push registration response")
+			}
+			s.mu.Lock()
 			s.Endpoint = m.PushEndpoint
 			if err := s.save(); err != nil {
+				s.mu.Unlock()
 				return fmt.Errorf("save state after push register: %w", err)
 			}
-			log.Debug("push endpoint registered")
-			log.Debug("push registration saved", "p256dh_available", len(priv.PublicKey().Bytes()) > 0, "auth_available", s.Auth != "")
-			log.Debug("ensuring FCM registration", "endpoint_exists", s.Endpoint != "", "fcm_token_exists", s.FCMToken != "")
-			if err := fc.ensureFCM(ctx, s, priv); err != nil {
-				return fmt.Errorf("ensure FCM after register: %w", err)
-			}
-			log.Debug("FCM registration check completed")
-
-			if ready != nil {
-				select {
-				case ready <- struct{}{}:
-				default:
-				}
-			}
+			s.mu.Unlock()
+			log.Info("push endpoint registered")
+			requestRegistration()
+			transportReady = true
+			finishHandshake()
+			signalReady(ready)
 			phase = "session ready"
 		case "notification":
+			if m.ChannelID != s.ChannelID || m.Version == "" {
+				return fmt.Errorf("notification has invalid channel or version")
+			}
 			log.Debug("push notification received")
 			if m.Data != "" {
 				body, err := b64.DecodeString(m.Data)
@@ -253,7 +298,21 @@ func RunSession(ctx context.Context, s *State, url string, ready chan<- struct{}
 						plain, err = decrypt(body, priv, auth)
 					}
 					if err == nil {
-						handleNotification(plain)
+						if queue != nil {
+							if m.ChannelID == "" || m.Version == "" {
+								return fmt.Errorf("notification is missing delivery identity")
+							}
+							fresh, saveErr := queue.enqueue(fingerprint(uaid, m.ChannelID, m.Version), plain)
+							if saveErr != nil {
+								return fmt.Errorf("persist notification before ack: %w", saveErr)
+							}
+							if fresh {
+								fmt.Printf("%s\n", plain)
+							}
+						} else {
+							fmt.Printf("%s\n", plain)
+						}
+						log.Info("notification decrypted", "payload_bytes", len(plain))
 					}
 				}
 				if err != nil {
@@ -272,4 +331,14 @@ func RunSession(ctx context.Context, s *State, url string, ready chan<- struct{}
 			phase = "session ready"
 		}
 	}
+}
+
+func signalReady(ready chan<- struct{}) {
+	if ready != nil {
+		select {
+		case ready <- struct{}{}:
+		default:
+		}
+	}
+	log.Info("push transport ready")
 }

@@ -24,7 +24,7 @@ func TestParseUsers(t *testing.T) {
 		{
 			name: "multiline span content",
 			page: "<span class=\"tw-user-name-screen-name\">\nalice\n</span>",
-			want: []string{"\nalice\n"},
+			want: []string{"alice"},
 		},
 	}
 
@@ -34,5 +34,20 @@ func TestParseUsers(t *testing.T) {
 				t.Fatalf("parseUsers() = %#v, want %#v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestParseUsersHandlesAttributesAndEntities(t *testing.T) {
+	page := `<span data-id="1" class='extra tw-user-name-screen-name other'> alice&amp;bob </span><span class="tw-user-name-screen-name">alice&amp;bob</span>`
+	if got := parseUsers([]byte(page)); !reflect.DeepEqual(got, []string{"alice&bob"}) {
+		t.Fatalf("users = %v", got)
+	}
+}
+
+func TestSubscriptionUsersRejectsAmbiguousPages(t *testing.T) {
+	for _, page := range []string{`<html>Login</html>`, `<html>No subscriptions</html>`, `<html>Changed markup</html>`} {
+		if _, err := subscriptionUsers([]byte(page)); err == nil {
+			t.Fatal("ambiguous page reported as empty list")
+		}
 	}
 }

@@ -3,6 +3,7 @@ package fcm
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net/http"
 )
@@ -39,7 +40,11 @@ func (fc FCMClient) installAuthToken(ctx context.Context, c *fcmConfig, s *State
 		if err := fc.doJSON(ctx, base, key, in, &r); err != nil {
 			return "", err
 		}
+		if r.FID == "" || r.RefreshToken == "" || r.AuthToken.Token == "" {
+			return "", fmt.Errorf("installations: incomplete credentials")
+		}
 		s.FID, s.RefreshToken = r.FID, r.RefreshToken
+		s.FCMConfigHash = ""
 		if err := s.save(); err != nil {
 			return "", err
 		}
@@ -55,7 +60,15 @@ func (fc FCMClient) installAuthToken(ctx context.Context, c *fcmConfig, s *State
 	}
 	in := map[string]any{"installation": map[string]string{"sdkVersion": sdkVersion, "appId": c.AppID}}
 	if err := fc.doJSON(ctx, base+"/"+s.FID+"/authTokens:generate", hdr, in, &r); err != nil {
+		var httpErr *HTTPError
+		if errors.As(err, &httpErr) && (httpErr.Status == http.StatusUnauthorized || httpErr.Status == http.StatusNotFound) {
+			s.FID, s.RefreshToken = "", ""
+			return fc.installAuthToken(ctx, c, s)
+		}
 		return "", err
+	}
+	if r.Token == "" {
+		return "", fmt.Errorf("installations: empty auth token")
 	}
 	return r.Token, nil
 }

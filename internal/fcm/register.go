@@ -2,11 +2,20 @@ package fcm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"time"
 )
 
 func (fc FCMClient) registerFCM(ctx context.Context, c *fcmConfig, s *State, p256dh []byte) error {
+	installationHash := fingerprint(c.APIKey, c.ProjectID, c.AppID)
+	if s.InstallationConfigHash != installationHash {
+		s.FID, s.RefreshToken = "", ""
+		s.InstallationConfigHash = installationHash
+	}
+	previousFID := s.FID
 	tok, err := fc.installAuthToken(ctx, c, s)
 	if err != nil {
 		return fmt.Errorf("installations: %w", err)
@@ -30,10 +39,31 @@ func (fc FCMClient) registerFCM(ctx context.Context, c *fcmConfig, s *State, p25
 	if baseURL == "" {
 		baseURL = defaultRegistrationsBaseURL
 	}
-	url := fmt.Sprintf("%s/projects/%s/registrations", baseURL, c.ProjectID)
-	if err := fc.doJSON(ctx, url, hdr, map[string]any{"web": web}, &r); err != nil {
+	endpoint := fmt.Sprintf("%s/projects/%s/registrations", baseURL, c.ProjectID)
+	hash := registrationHash(c, s, p256dh)
+	method := http.MethodPost
+	if s.FCMToken != "" && s.FCMConfigHash == hash && previousFID == s.FID {
+		method = http.MethodPatch
+		endpoint += "/" + url.PathEscape(s.FCMToken)
+	}
+	err = fc.doJSONMethod(ctx, method, endpoint, hdr, map[string]any{"web": web}, &r)
+	var httpErr *HTTPError
+	if method == http.MethodPatch && errors.As(err, &httpErr) && httpErr.Status == http.StatusNotFound {
+		endpoint = fmt.Sprintf("%s/projects/%s/registrations", baseURL, c.ProjectID)
+		err = fc.doJSON(ctx, endpoint, hdr, map[string]any{"web": web}, &r)
+	}
+	if err != nil {
 		return fmt.Errorf("registrations: %w", err)
 	}
+	if r.Token == "" {
+		return fmt.Errorf("registrations: empty token")
+	}
+	previousToken, previousHash, previousTime := s.FCMToken, s.FCMConfigHash, s.FCMUpdatedAt
 	s.FCMToken = r.Token
-	return s.save()
+	s.FCMConfigHash, s.FCMUpdatedAt = hash, time.Now().UTC()
+	if err := s.save(); err != nil {
+		s.FCMToken, s.FCMConfigHash, s.FCMUpdatedAt = previousToken, previousHash, previousTime
+		return err
+	}
+	return nil
 }

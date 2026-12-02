@@ -6,7 +6,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/url"
 	"os"
+	"sync"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -16,11 +20,17 @@ var b64 = base64.RawURLEncoding
 // ---------- state ----------
 
 type State struct {
-	UAID      string `json:"uaid"`
-	ChannelID string `json:"channel_id"`
-	Endpoint  string `json:"endpoint"`
-	Priv      string `json:"priv"` // base64url raw P-256 private key
-	Auth      string `json:"auth"` // base64url 16 bytes
+	mu                     sync.Mutex
+	FCMUpdatedAt           time.Time `json:"fcm_updated_at,omitempty"`
+	FCMConfigHash          string    `json:"fcm_config_hash,omitempty"`
+	InstallationConfigHash string    `json:"installation_config_hash,omitempty"`
+	SiteAccount            string    `json:"site_account,omitempty"`
+	SiteDevice             string    `json:"site_device,omitempty"`
+	UAID                   string    `json:"uaid"`
+	ChannelID              string    `json:"channel_id"`
+	Endpoint               string    `json:"endpoint"`
+	Priv                   string    `json:"priv"` // base64url raw P-256 private key
+	Auth                   string    `json:"auth"` // base64url 16 bytes
 
 	FID          string `json:"fid,omitempty"`           // Firebase Installation ID
 	RefreshToken string `json:"refresh_token,omitempty"` // Installations refresh token
@@ -42,6 +52,9 @@ func LoadState() (*State, error) {
 		if err := json.Unmarshal(b, &s); err != nil {
 			return nil, err
 		}
+		if err := s.validate(); err != nil {
+			return nil, fmt.Errorf("invalid push state: %w", err)
+		}
 		return &s, nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
@@ -62,12 +75,11 @@ func LoadState() (*State, error) {
 }
 
 func (s *State) save() error {
-	b, _ := json.MarshalIndent(s, "", "  ")
-	tmp := statePath() + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, statePath())
+	return atomicWrite(statePath(), b)
 }
 
 func (s *State) key() (*ecdh.PrivateKey, error) {
@@ -76,4 +88,31 @@ func (s *State) key() (*ecdh.PrivateKey, error) {
 		return nil, err
 	}
 	return ecdh.P256().NewPrivateKey(raw)
+}
+
+// validate rejects corrupt credentials before a session can acknowledge messages.
+func (s *State) validate() error {
+	if _, err := s.key(); err != nil {
+		return fmt.Errorf("private key: %w", err)
+	}
+	auth, err := b64.DecodeString(s.Auth)
+	if err != nil || len(auth) != 16 {
+		return errors.New("auth must be base64url encoding of 16 bytes")
+	}
+	if _, err := uuid.Parse(s.ChannelID); err != nil {
+		return errors.New("channel_id must be a UUID")
+	}
+	if (s.FID == "") != (s.RefreshToken == "") {
+		return errors.New("installation ID and refresh token must be present together")
+	}
+	if s.Endpoint != "" {
+		u, err := url.Parse(s.Endpoint)
+		if err != nil || u.Scheme != "https" || u.Host == "" || s.UAID == "" {
+			return errors.New("endpoint requires an HTTPS URL and UAID")
+		}
+	}
+	if s.FCMToken != "" && s.Endpoint == "" {
+		return errors.New("FCM token requires a push endpoint")
+	}
+	return nil
 }

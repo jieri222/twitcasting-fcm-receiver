@@ -135,3 +135,27 @@ func TestLoadPageHTTPRequest(t *testing.T) {
 		t.Fatalf("loadPage() = %q, want %q", got, want)
 	}
 }
+
+func TestLoadPageRejectsLoginRedirectAndTruncatedBody(t *testing.T) {
+	for _, mode := range []string{"redirect", "truncated"} {
+		t.Run(mode, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if mode == "redirect" {
+					if r.URL.Path == "/notifyindex.php" {
+						http.Redirect(w, r, "/login", http.StatusFound)
+						return
+					}
+					fmt.Fprint(w, "Login")
+					return
+				}
+				w.Header().Set("Content-Length", "100")
+				fmt.Fprint(w, "short")
+			}))
+			defer server.Close()
+			tc := Client{httpClient: &client.Client{HTTPClient: server.Client()}, webBaseURL: server.URL}
+			if _, err := tc.loadPage(context.Background()); err == nil {
+				t.Fatal("wanted page error")
+			}
+		})
+	}
+}

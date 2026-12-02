@@ -26,3 +26,6 @@ go.work.sum
 
 # json
 *.json
+# Pending webhook payloads and atomic-write temporary files
+*.outbox/
+.push-*

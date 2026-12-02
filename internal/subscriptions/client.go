@@ -155,7 +155,10 @@ func (tc Client) ListSubscriptions(ctx context.Context) error {
 		return err
 	}
 
-	users := parseUsers(pageData)
+	users, err := subscriptionUsers(pageData)
+	if err != nil {
+		return err
+	}
 	fmt.Printf("Subscribed channels: %d\n", len(users))
 	for _, user := range users {
 		fmt.Println(user)

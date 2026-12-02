@@ -35,12 +35,14 @@
 | `FCM_PROJECT_ID` | FCM 註冊必要 | Firebase 專案 ID。範本預設為 `twitcasting-web-push`。 |
 | `FCM_APP_ID` | FCM 註冊必要 | Firebase Web App ID。 |
 | `TC_COOKIE` | 選用 | TwitCasting 登入 Cookie；至少需包含 `tc_id` 與 `tc_ss`。需要回報 FCM token 或管理訂閱時使用。請勿分享或提交。 |
+| `TC_CSRF_TOKEN` | 選用 | 覆寫 CSRF token；預設使用 `TC_COOKIE` 讀取 `notifyindex.php`，從 `tc-page-variables` 的 `csrf_token` 自動取得，僅附加到 `/push/register/fcm`。 |
 | `TC_DEVICE_ID` | 選用 | 覆寫回報 FCM token 時使用的 device ID；未設定時從 `TC_COOKIE` 的 `web_devid` 讀取。訂閱管理會直接使用 Cookie 中的 `web_devid`。 |
 | `PUSH_URL` | 選用 | Autopush WebSocket URL；預設為 `wss://push.services.mozilla.com/`。 |
 | `STATE_FILE` | 選用 | 狀態檔路徑；預設為目前目錄的 `state.json`。 |
 | `VAPID_KEY` | 選用 | 傳給 Push WebSocket 註冊訊息的 VAPID 公鑰。 |
 | `FCM_VAPID_KEY` | 選用 | 傳給 Firebase FCM 註冊請求的 VAPID 公鑰。 |
-| `WEBHOOK_URL` | 選用 | 通知解密後會以 `application/octet-stream` POST 到此網址。 |
+| `WEBHOOK_URL` | 選用 | 通知解密並保存至本機佇列後，以 `application/octet-stream` POST 到此網址。 |
+| `WEBHOOK_QUEUE_DIR` | 選用 | Webhook 持久化佇列目錄，預設為 `${STATE_FILE}.outbox`（通常是 `state.json.outbox`）。 |
 
 FCM 註冊參數未設定完整時，程式仍可嘗試接收 Web Push，但會略過 FCM 註冊。
 
@@ -90,7 +92,30 @@ go build .
 
 ## 輸出與 Webhook
 
-每則成功解密的通知會輸出到標準輸出。若設定 `WEBHOOK_URL`，程式也會將通知明文以 HTTP POST 轉送；Webhook 呼叫逾時為 15 秒。請只設定自己信任且使用 TLS 的接收端點，並確認其存取控制與資料保存方式。
+每則成功解密的通知會輸出到標準輸出。若設定 `WEBHOOK_URL`，程式先將通知明文寫入持久化佇列並同步至磁碟，才向推播服務 ACK；寫入失敗會中斷 session 並留下通知供服務端重送。單一背景 worker 負責 HTTP POST，每次逾時為 15 秒，非 2xx 或連線失敗會以指數退避重試（2 秒起，最多 256 秒），待送項目會在重連或程式重啟後繼續處理。
+
+交付採至少一次語意：接收端已處理但回應遺失，或程式在保存成功紀錄前中斷，都可能重送。每次請求都有固定的 `Idempotency-Key`，接收端應依此去重。成功後會移除佇列內的明文，保留七天的去重紀錄；此期間同一推播重送也不會重複輸出 stdout。未啟用 Webhook 時，stdout 不提供持久化或去重保證。
+
+佇列檔含有明文與原始目的 URL，請保護並持久化整個佇列目錄。新建目錄權限為 `0700`，檔案為 `0600`。變更 `WEBHOOK_URL` 後，先前待送項目仍會送往原目的地；取消 `WEBHOOK_URL` 會暫停佇列處理。每一組 state／佇列僅供單一程式實例使用。請只設定自己信任且使用 TLS 的接收端點。
+
+## 註冊恢復與診斷
+
+- 首次啟動、舊狀態檔缺少更新資訊、Firebase／Web Push 註冊參數變更，會重新註冊 FCM；既有註冊每七天嘗試更新一次。七天是檢查週期，不代表 token 固定七天過期。更新使用 Firebase SDK 的 [PATCH 註冊流程](https://github.com/firebase/firebase-js-sdk/blob/main/packages/messaging/src/internals/requests.ts)，404 時改為建立註冊。
+- Firebase Installation refresh 回傳 401／404 時會重建 Installation。暫時失敗會保留原 FCM token，背景每分鐘重試，接收連線會繼續運作。
+- TwitCasting 綁定會記錄 token、`tc_id` 與 device ID；更換帳號或裝置後會重新回報。既有狀態檔缺少這些資訊時也會重新回報。Cookie、device ID 在啟動時從環境讀取；更新 `.env` 後需重啟。
+- 狀態檔內容會在啟動時驗證。錯誤的私鑰、auth、channel ID 或不完整 Installation 會明確失敗，程式不會自行刪除或覆寫損壞的憑證。
+- INFO 日誌分別顯示推播傳輸就緒、FCM 更新成功、網站綁定成功、通知解密及 Webhook 送達。傳輸就緒只代表推播連線與 channel 可用；仍須確認後續註冊與實際通知。
+- `--list-subs` 會拒絕登入跳轉與不完整回應。若頁面沒有可識別的頻道項目，目前會回報無法確認，避免將登入失效或頁面變動誤報成零訂閱；真正的空清單也會得到此訊息，待有登入後的空清單樣本才能可靠區分。
+
+## 驗證
+
+```sh
+go test -race ./...
+go vet ./...
+go build ./...
+```
+
+測試包含本機 HTTP／WebSocket 伺服器、註冊更新與失效恢復、接收不受網站註冊阻塞、UAID 重置、落盤失敗不 ACK、Webhook 重啟重試與去重，以及 [RFC 8291 的公開解密向量](https://www.rfc-editor.org/rfc/rfc8291.html#section-5)。這些測試不需要真實 Cookie，也不會向 TwitCasting 修改訂閱；真實服務的首次註冊、重啟、斷網恢復及閒置後通知仍需另行實測。
 
 ## 敏感資料
 

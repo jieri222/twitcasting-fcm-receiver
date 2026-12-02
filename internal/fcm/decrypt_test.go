@@ -234,3 +234,30 @@ func pushNonce(base []byte, sequence uint64) []byte {
 	}
 	return nonce
 }
+
+// Published ciphertext, not produced by our encryption helper:
+// https://www.rfc-editor.org/rfc/rfc8291.html#section-5
+func TestDecryptRFC8291Vector(t *testing.T) {
+	decode := func(s string) []byte {
+		t.Helper()
+		b, err := b64.DecodeString(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	private, err := ecdh.P256().NewPrivateKey(decode("q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := decode("DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27ml" +
+		"mlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPT" +
+		"pK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN")
+	plain, err := decrypt(body, private, decode("BTBZMqHH6r4Tts7J_aSIgg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(plain) != "When I grow up, I want to be a watermelon" {
+		t.Fatalf("unexpected RFC plaintext %q", plain)
+	}
+}

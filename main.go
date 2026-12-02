@@ -71,27 +71,23 @@ func main() {
 	}
 
 	ready := make(chan struct{}, 1)
-	go func() {
-		delay := time.Second
-		for ctx.Err() == nil {
-			start := time.Now()
-			log.Info("connecting to push service")
-			err := fcm.RunSession(ctx, s, url, ready)
-			log.Info("session ended", "reason", err)
-			if time.Since(start) > time.Minute {
-				delay = time.Second // 連線穩定過就重置退避
-			}
-			select {
-			case <-ctx.Done():
-			case <-time.After(delay):
-			}
-			if delay *= 2; delay > 5*time.Minute {
-				delay = 5 * time.Minute
-			}
+	delay := time.Second
+	for ctx.Err() == nil {
+		start := time.Now()
+		log.Info("connecting to push service")
+		err := fcm.RunSession(ctx, s, url, ready)
+		log.Info("session ended", "reason", err)
+		if time.Since(start) > time.Minute {
+			delay = time.Second // 連線穩定過就重置退避
 		}
-	}()
-
-	<-ctx.Done()
+		select {
+		case <-ctx.Done():
+		case <-time.After(delay):
+		}
+		if delay *= 2; delay > 5*time.Minute {
+			delay = 5 * time.Minute
+		}
+	}
 }
 
 func applySubscriptions(ctx context.Context, users []string, action func(context.Context, string) error) error {

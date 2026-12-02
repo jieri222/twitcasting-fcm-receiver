@@ -69,7 +69,7 @@ func TestRegisterFCMHTTPFlow(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 				t.Errorf("decode FCM registration request: %v", err)
 			} else {
-				if payload.Web["endpoint"] != "https://push.example/channel" || payload.Web["auth"] != "auth-secret" {
+				if payload.Web["endpoint"] != "https://push.example/channel" || payload.Web["auth"] == "" {
 					t.Errorf("web endpoint/auth fields = %#v", payload.Web)
 				}
 				if payload.Web["p256dh"] != b64.EncodeToString(p256dh) {
@@ -89,10 +89,12 @@ func TestRegisterFCMHTTPFlow(t *testing.T) {
 	}))
 	defer server.Close()
 
-	state := &State{
-		Endpoint: "https://push.example/channel",
-		Auth:     "auth-secret",
+	state, err := LoadState()
+	if err != nil {
+		t.Fatal(err)
 	}
+	state.UAID = "test-uaid"
+	state.Endpoint = "https://push.example/channel"
 	fc := FCMClient{
 		Client:               &client.Client{HTTPClient: server.Client(), DefaultHeaders: make(http.Header)},
 		installationsBaseURL: server.URL,
@@ -167,8 +169,16 @@ func TestEnsureSiteHTTPFlow(t *testing.T) {
 	t.Setenv("STATE_FILE", statePath)
 	t.Setenv("TC_COOKIE", "tc_id=user-123; tc_ss=session-456; web_devid=device-789")
 	t.Setenv("TC_DEVICE_ID", "")
+	t.Setenv("TC_CSRF_TOKEN", "")
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/notifyindex.php" {
+			if r.Header.Get("Cookie") != "tc_id=user-123; tc_ss=session-456; web_devid=device-789" {
+				t.Error("missing session cookie")
+			}
+			fmt.Fprint(w, `<meta name="tc-page-variables" content="{&quot;csrf_token&quot;:&quot;test-csrf-token&quot;}">`)
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/push/register/fcm" {
 			t.Errorf("request = %s %s, want POST /push/register/fcm", r.Method, r.URL.Path)
 		}
@@ -177,6 +187,9 @@ func TestEnsureSiteHTTPFlow(t *testing.T) {
 		}
 		if got := r.Header.Get("Origin"); got != "https://twitcasting.tv" {
 			t.Errorf("Origin = %q, want TwitCasting origin", got)
+		}
+		if got := r.Header.Get("X-CSRF-TOKEN"); got != "test-csrf-token" {
+			t.Errorf("X-CSRF-TOKEN = %q, want test-csrf-token", got)
 		}
 		var payload map[string]string
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
@@ -191,6 +204,7 @@ func TestEnsureSiteHTTPFlow(t *testing.T) {
 	fc := FCMClient{
 		Client:      &client.Client{HTTPClient: server.Client(), DefaultHeaders: make(http.Header)},
 		siteBaseURL: server.URL,
+		webBaseURL:  server.URL,
 	}
 	state := &State{FCMToken: "fcm-token"}
 	if err := fc.ensureSite(context.Background(), state); err != nil {

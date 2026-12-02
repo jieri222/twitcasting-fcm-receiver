@@ -83,3 +83,39 @@ func TestStateSaveUsesRestrictedFileMode(t *testing.T) {
 		t.Fatalf("saved state is invalid JSON: %v", err)
 	}
 }
+
+func TestLoadStateRejectsCorruptCredentials(t *testing.T) {
+	for _, kind := range []string{"private key", "auth encoding", "auth length", "channel", "installation", "endpoint", "token"} {
+		t.Run(kind, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "state.json")
+			t.Setenv("STATE_FILE", path)
+			s, err := LoadState()
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "private key":
+				s.Priv = "invalid"
+			case "auth encoding":
+				s.Auth = "!"
+			case "auth length":
+				s.Auth = b64.EncodeToString([]byte("short"))
+			case "channel":
+				s.ChannelID = "invalid"
+			case "installation":
+				s.FID = "fid"
+			case "endpoint":
+				s.Endpoint = "http://example.com"
+				s.UAID = "uaid"
+			case "token":
+				s.FCMToken = "token"
+			}
+			if err := s.save(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := LoadState(); err == nil {
+				t.Fatal("corrupt credentials accepted")
+			}
+		})
+	}
+}
